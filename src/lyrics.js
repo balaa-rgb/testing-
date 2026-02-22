@@ -9,7 +9,7 @@ const END_COLUMNS = ["end", "endtime", "end_time", "endsec", "end_s", "endms", "
 const DURATION_COLUMNS = ["duration", "durationsec", "duration_s", "durationms", "duration_ms"];
 const LINE_COLUMNS = ["line", "lineid", "line_id", "group", "row", "segment"];
 
-async function loadLyrics({ lyricsFile, googleSheetUrl, sheetGid }) {
+async function loadLyrics({ lyricsFile, googleSheetUrl, sheetGid, autoTiming = false, audioDurationSec }) {
   if ((lyricsFile && googleSheetUrl) || (!lyricsFile && !googleSheetUrl)) {
     throw new Error("Provide exactly one lyric source: --lyrics-file OR --google-sheet-url");
   }
@@ -18,12 +18,15 @@ async function loadLyrics({ lyricsFile, googleSheetUrl, sheetGid }) {
     ? await readFromFile(lyricsFile)
     : await readFromGoogleSheet(googleSheetUrl, sheetGid);
 
-  const words = normalizeRecordsToWordTimeline(records);
+  const { words, timingMode } = normalizeRecordsToWordTimeline(records, {
+    autoTiming,
+    audioDurationSec,
+  });
   if (words.length === 0) {
     throw new Error("No timed words found after parsing the lyric source.");
   }
 
-  return words;
+  return { words, timingMode };
 }
 
 async function readFromFile(filePath) {
@@ -129,7 +132,7 @@ function buildGoogleSheetCsvExportUrl(sheetUrl, gidOverride) {
   return `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv&gid=${gid}`;
 }
 
-function normalizeRecordsToWordTimeline(records) {
+function normalizeRecordsToWordTimeline(records, { autoTiming = false, audioDurationSec } = {}) {
   if (!records || records.length === 0) {
     throw new Error("Lyric source has no rows.");
   }
@@ -144,16 +147,37 @@ function normalizeRecordsToWordTimeline(records) {
   if (!wordKey) {
     throw new Error(`Missing word column. Supported names: ${WORD_COLUMNS.join(", ")}`);
   }
-  if (!startKey) {
-    throw new Error(`Missing start-time column. Supported names: ${START_COLUMNS.join(", ")}`);
-  }
-  if (!endKey && !durationKey) {
-    throw new Error(
-      `Missing end-time or duration column. Supported end names: ${END_COLUMNS.join(", ")}, ` +
-        `duration names: ${DURATION_COLUMNS.join(", ")}`
-    );
+  const hasManualTimingColumns = Boolean(startKey && (endKey || durationKey));
+  const shouldUseAutoTiming = autoTiming || !hasManualTimingColumns;
+
+  if (shouldUseAutoTiming) {
+    if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) {
+      throw new Error(
+        "Automatic timing requires a valid audio duration. Check your --audio file and ffprobe setup."
+      );
+    }
+
+    const words = buildAutoTimedWords(records, {
+      wordKey,
+      lineKey,
+      audioDurationSec,
+    });
+    assignAutomaticLineIds(words);
+    return { words, timingMode: "auto" };
   }
 
+  const words = parseManualTimedWords(records, {
+    wordKey,
+    startKey,
+    endKey,
+    durationKey,
+    lineKey,
+  });
+  assignAutomaticLineIds(words);
+  return { words, timingMode: "manual" };
+}
+
+function parseManualTimedWords(records, { wordKey, startKey, endKey, durationKey, lineKey }) {
   const words = [];
   let sequence = 0;
 
@@ -224,9 +248,91 @@ function normalizeRecordsToWordTimeline(records) {
   });
 
   words.sort((a, b) => a.startSec - b.startSec || a.order - b.order);
-  assignAutomaticLineIds(words);
+  return words;
+}
+
+function buildAutoTimedWords(records, { wordKey, lineKey, audioDurationSec }) {
+  const entries = [];
+  let sequence = 0;
+
+  records.forEach((record, index) => {
+    const rowNumber = index + 2;
+    const rawText = String(record[wordKey] ?? "").trim();
+    if (!rawText) {
+      return;
+    }
+
+    const tokens = rawText.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+      return;
+    }
+
+    const lineIdFromSheet = lineKey ? String(record[lineKey] ?? "").trim() : "";
+    const lineId = lineIdFromSheet || `row-${rowNumber}`;
+
+    for (const token of tokens) {
+      entries.push({
+        word: token,
+        lineId,
+        order: sequence,
+        weight: estimateWordWeight(token),
+      });
+      sequence += 1;
+    }
+  });
+
+  if (entries.length === 0) {
+    return [];
+  }
+
+  const startPadding = audioDurationSec > 1.5 ? 0.15 : 0;
+  const endPadding = audioDurationSec > 1.5 ? 0.15 : 0;
+  let usableDuration = audioDurationSec - startPadding - endPadding;
+  if (!Number.isFinite(usableDuration) || usableDuration <= 0) {
+    usableDuration = audioDurationSec;
+  }
+
+  const minPerWord = 0.08;
+  const minTotal = minPerWord * entries.length;
+  const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
+  const canApplyMinimum = minTotal < usableDuration;
+  const variableDuration = canApplyMinimum ? usableDuration - minTotal : usableDuration;
+
+  let cursor = startPadding;
+  const words = entries.map((entry, index) => {
+    const weightRatio = totalWeight > 0 ? entry.weight / totalWeight : 1 / entries.length;
+    const duration = (canApplyMinimum ? minPerWord : 0) + variableDuration * weightRatio;
+    const startSec = cursor;
+    const isLast = index === entries.length - 1;
+    const endSec = isLast ? startPadding + usableDuration : startSec + duration;
+
+    cursor = endSec;
+
+    return {
+      word: entry.word,
+      startSec,
+      endSec,
+      lineId: entry.lineId,
+      order: entry.order,
+    };
+  });
 
   return words;
+}
+
+function estimateWordWeight(token) {
+  const cleanLength = token.replace(/[^\p{L}\p{N}]+/gu, "").length;
+  const baseWeight = Math.max(1, cleanLength);
+
+  if (/[.!?]$/.test(token)) {
+    return baseWeight + 2;
+  }
+
+  if (/[,;:]$/.test(token)) {
+    return baseWeight + 1;
+  }
+
+  return baseWeight;
 }
 
 function buildNormalizedKeyLookup(records) {

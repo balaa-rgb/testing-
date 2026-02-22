@@ -35,6 +35,14 @@ Use these columns (header names are case-insensitive):
 - `end` (or `end_time`, `end_ms`) **or** `duration`
 - `line` (optional, recommended for controlling line grouping)
 
+### Automatic timing (no manual start/end needed)
+
+If your sheet has only lyric text (for example just `line` + `word/text`), the tool now auto-generates timings using audio duration.
+
+- If timing columns are missing, it uses **automatic timing** by default.
+- You can force automatic timing even when timing columns exist using `--auto-timing`.
+- Word durations are estimated from word length and punctuation.
+
 ### Notes
 
 - Best quality: one row per word.
@@ -45,6 +53,7 @@ Use these columns (header names are case-insensitive):
   - clock format: `mm:ss.xx` or `hh:mm:ss.xx`
 
 See: `examples/lyrics-template.csv`
+See auto-timing template: `examples/lyrics-text-only.csv`
 
 ## Usage
 
@@ -71,6 +80,16 @@ npm run karaoke -- \
 ```
 
 > Google Sheet must be publicly accessible (or at least accessible by the runtime identity) so CSV export works.
+
+### 2b) Force auto timing from sheet text
+
+```bash
+npm run karaoke -- \
+  --audio ./assets/song.mp3 \
+  --google-sheet-url "https://docs.google.com/spreadsheets/d/<SHEET_ID>/edit#gid=0" \
+  --auto-timing \
+  --title "My Karaoke Song"
+```
 
 ### 3) Generate subtitles only (no render)
 

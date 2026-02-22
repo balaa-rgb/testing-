@@ -6,6 +6,7 @@ const { loadLyrics } = require("./lyrics");
 const { buildAssKaraoke } = require("./ass");
 const { renderVideo } = require("./render");
 const { uploadVideoToYouTube } = require("./youtube");
+const { probeDurationSeconds } = require("./media");
 
 program
   .name("youtube-karaoke")
@@ -15,6 +16,7 @@ program
   .option("--lyrics-file <path>", "Path to lyrics timing file (.csv/.xlsx/.xls)")
   .option("--google-sheet-url <url>", "Google Sheets URL to read lyrics from")
   .option("--sheet-gid <gid>", "Google Sheets gid (worksheet/tab id)")
+  .option("--auto-timing", "Automatically estimate lyric timings from audio duration")
   .option("--ass-output <path>", "Output path for generated ASS subtitles", "./output/karaoke.ass")
   .option("--video-output <path>", "Output path for rendered karaoke video", "./output/karaoke.mp4")
   .option("--title <text>", "Video title", "Karaoke")
@@ -35,10 +37,14 @@ async function main() {
 
   validateOptions(options);
 
-  const words = await loadLyrics({
+  const audioDurationSec = await probeDurationSeconds(path.resolve(options.audio));
+
+  const { words, timingMode } = await loadLyrics({
     lyricsFile: options.lyricsFile,
     googleSheetUrl: options.googleSheetUrl,
     sheetGid: options.sheetGid,
+    autoTiming: options.autoTiming,
+    audioDurationSec,
   });
 
   const assContent = buildAssKaraoke(words, { title: options.title });
@@ -47,6 +53,7 @@ async function main() {
   await fs.writeFile(assOutputPath, assContent, "utf8");
   console.log(`Generated subtitle track: ${assOutputPath}`);
   console.log(`Loaded ${words.length} timed words.`);
+  console.log(`Timing mode: ${timingMode}`);
 
   if (options.dryRun) {
     console.log("Dry run complete. Rendering/upload skipped.");

@@ -1,6 +1,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { probeDurationSeconds } = require("./media");
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
 
@@ -40,25 +41,6 @@ async function renderVideo({ audioPath, backgroundPath, assPath, outputPath, res
 
 function isImageFile(filePath) {
   return IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
-}
-
-async function probeDurationSeconds(audioPath) {
-  const args = [
-    "-v",
-    "error",
-    "-show_entries",
-    "format=duration",
-    "-of",
-    "default=noprint_wrappers=1:nokey=1",
-    audioPath,
-  ];
-
-  const output = await runProcess("ffprobe", args, { captureStdout: true });
-  const duration = Number(output.trim());
-  if (!Number.isFinite(duration) || duration <= 0) {
-    throw new Error("Unable to detect audio duration with ffprobe.");
-  }
-  return duration;
 }
 
 function runProcess(command, args, options = {}) {
